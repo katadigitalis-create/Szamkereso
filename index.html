@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<title>Számvadászat</title>
+<meta name="claude:search" content="Gyors reakciójáték: egy kör alakú, mozaikszerűen felosztott táblán 1-től 60-ig kell sorban rákattintani a számokra, miközben fogy az idő. Hanghatásokkal, IQ-csíkkal és újrakezdéssel. Hasonlít a Voronoi-mozaikos agytorna és számkereső játékokra.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f3f8d9;--ink:#1d2a6b;--cell:#fff;--line:#8a8f9c;--ok:#19c247;--bad:#e5384c;--panel:#ffffffcc;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14182b;--ink:#dfe5ff;--cell:#f4f6ff;--line:#5b6180;--panel:#232949cc}}
+:root[data-theme="dark"]{--bg:#14182b;--ink:#dfe5ff;--cell:#f4f6ff;--line:#5b6180;--panel:#232949cc}
+*{box-sizing:inherit}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font-family:"Trebuchet MS","Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+header{width:min(100%,560px);padding:10px 14px 0}
+.row{display:flex;align-items:center;gap:10px}
+.brain{font-size:30px}
+.bar{flex:1;height:18px;border-radius:9px;background:#ffffff99;border:2px solid var(--line);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--ok);transition:width .15s}
+#tbar i{background:#2f6df6;transition:none}
+#tbar.low i{background:var(--bad)}
+.nums{display:flex;justify-content:space-between;font-weight:900;font-size:20px;padding:2px 4px 0}
+.stats{display:flex;justify-content:space-between;align-items:center;font-weight:800;font-size:22px;padding:6px 4px}
+.next{font-size:15px;opacity:.8}
+button{font:inherit;font-weight:800;color:#fff;background:#1d2a6b;border:0;border-radius:12px;padding:12px 22px;font-size:20px;cursor:pointer}
+button:focus-visible{outline:3px solid #ff9f1c;outline-offset:2px}
+#mute{background:transparent;color:var(--ink);font-size:24px;padding:4px 8px}
+main{position:relative;width:min(100%,560px);flex:1;display:flex;align-items:center;justify-content:center;padding:6px}
+canvas{width:min(100%,calc(100vh - 230px),540px);aspect-ratio:1;border-radius:50%;box-shadow:0 6px 24px #0003;cursor:pointer}
+#ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;background:var(--panel);backdrop-filter:blur(3px);padding:20px;border-radius:16px}
+#ov h1{margin:0;font-size:34px}
+#ov p{margin:0;font-size:17px;max-width:30ch;line-height:1.4}
+#ov.hide{display:none}
+</style>
+</head>
+<body>
+<header>
+  <div class="row"><span class="brain">🧠</span><div class="bar" id="ibar"><i></i></div></div>
+  <div class="nums"><span>IQ <span id="iq">0</span></span><span>200</span></div>
+  <div class="row"><span style="font-size:22px">⏱</span><div class="bar" id="tbar"><i></i></div></div>
+  <div class="stats"><span id="time">60.0 mp</span><span class="next">Következő: <b id="nx">1</b></span><button id="mute" aria-label="Hang be/ki">🔊</button></div>
+</header>
+<main>
+  <canvas id="c"></canvas>
+  <div id="ov">
+    <h1 id="ot">Számvadászat</h1>
+    <p id="om">Kattints sorban 1-től 60-ig, mielőtt lejár az idő. Jó találat: +0,5 mp. Melléklikkelés: −2 mp.</p>
+    <button id="go">Indítás</button>
+  </div>
+</main>
+<script>
+const N=600, COUNT=60, START=60, BONUS=.5, PENALTY=2;
+const cv=document.getElementById('c'), ctx=cv.getContext('2d');
+const off=document.createElement('canvas'); off.width=off.height=N; const octx=off.getContext('2d');
+let seeds=[], ids, edge, cx=[], cy=[], label=[], found, next, time, running=false, last=0, flash=null, best=0, muted=false;
+try{best=+localStorage.getItem('szv-best')||0}catch(e){}
+
+/* ---------- hang ---------- */
+let ac=null;
+function audio(){ if(!ac){ try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){} } if(ac&&ac.state==='suspended')ac.resume(); return ac; }
+function tone(f,d,type='sine',vol=.18,delay=0,slide=0){
+  if(muted)return; const a=audio(); if(!a)return;
+  const t=a.currentTime+delay, o=a.createOscillator(), g=a.createGain();
+  o.type=type; o.frequency.setValueAtTime(f,t); if(slide)o.frequency.exponentialRampToValueAtTime(Math.max(30,f+slide),t+d);
+  g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(g).connect(a.destination); o.start(t); o.stop(t+d+.02);
+}
+const sfx={
+  ok(n){ tone(420+n*9,.12,'triangle',.2); tone(630+n*13,.1,'sine',.1,.04); },
+  bad(){ tone(160,.28,'sawtooth',.16,0,-90); },
+  tick(){ tone(900,.05,'square',.07); },
+  win(){ [523,659,784,1047,1319].forEach((f,i)=>tone(f,.25,'triangle',.2,i*.1)); },
+  lose(){ [440,370,311,233].forEach((f,i)=>tone(f,.3,'sawtooth',.14,i*.18)); },
+  start(){ tone(330,.1,'square',.1); tone(495,.14,'square',.1,.1); }
+};
+
+/* ---------- mozaik ---------- */
+function build(){
+  let md=.2, pts;
+  for(;;){
+    pts=[]; let tries=0;
+    while(pts.length<COUNT && tries<6000){
+      tries++; const r=Math.sqrt(Math.random())*.97, a=Math.random()*6.2832;
+      const p=[Math.cos(a)*r,Math.sin(a)*r];
+      if(pts.every(q=>(q[0]-p[0])**2+(q[1]-p[1])**2>md*md))pts.push(p);
+    }
+    if(pts.length===COUNT)break; md*=.93;
+  }
+  seeds=pts;
+  for(let k=0;k<3;k++){ computeMap(); relax(); }
+  computeMap(); relax(true);
+  label=[...Array(COUNT).keys()].map(i=>i+1).sort(()=>Math.random()-.5); // cella -> szám
+}
+function computeMap(){
+  ids=new Int16Array(N*N).fill(-1); edge=new Uint8Array(N*N);
+  const S=seeds.map(p=>[(p[0]+1)/2*N,(p[1]+1)/2*N]), R=N/2;
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+    const dx=x+.5-R, dy=y+.5-R; if(dx*dx+dy*dy>R*R)continue;
+    let b=0,bd=1e9;
+    for(let i=0;i<COUNT;i++){const ex=S[i][0]-x,ey=S[i][1]-y,d=ex*ex+ey*ey;if(d<bd){bd=d;b=i}}
+    ids[y*N+x]=b;
+  }
+  for(let y=0;y<N-1;y++)for(let x=0;x<N-1;x++){
+    const i=y*N+x,v=ids[i]; if(v<0)continue;
+    if(ids[i+1]!==v||ids[i+N]!==v)edge[i]=1;
+  }
+}
+function relax(final){
+  const sx=new Float64Array(COUNT),sy=new Float64Array(COUNT),n=new Float64Array(COUNT);
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){const v=ids[y*N+x];if(v>=0){sx[v]+=x;sy[v]+=y;n[v]++}}
+  for(let i=0;i<COUNT;i++){
+    const mx=sx[i]/n[i],my=sy[i]/n[i];
+    if(final){cx[i]=mx;cy[i]=my}else seeds[i]=[mx/N*2-1,my/N*2-1];
+  }
+}
+
+/* ---------- rajz ---------- */
+function palette(num){const h=290+num*1.1;return `hsl(${h%360} 85% ${70-Math.min(num,60)*.15}%)`}
+function hsl2rgb(h,s,l){s/=100;l/=100;const k=n=>(n+h/30)%12,a=s*Math.min(l,1-l),f=n=>l-a*Math.max(-1,Math.min(k(n)-3,Math.min(9-k(n),1)));return[f(0)*255,f(8)*255,f(4)*255]}
+function draw(){
+  const img=octx.createImageData(N,N), d=img.data;
+  const base=getComputedStyle(document.documentElement).getPropertyValue('--cell').trim(), line=getComputedStyle(document.documentElement).getPropertyValue('--line').trim();
+  const hex=s=>{s=s.replace('#','');if(s.length===3)s=s.split('').map(c=>c+c).join('');return[parseInt(s.slice(0,2),16),parseInt(s.slice(2,4),16),parseInt(s.slice(4,6),16)]};
+  const B=hex(base), L=hex(line);
+  const cols=[];
+  for(let i=0;i<COUNT;i++){
+    if(flash&&flash.cell===i)cols[i]=[255,120,130];
+    else if(found[i])cols[i]=hsl2rgb((290+label[i]*1.1)%360,85,72);
+    else cols[i]=B;
+  }
+  for(let p=0;p<N*N;p++){
+    const v=ids[p]; if(v<0)continue;
+    const c=edge[p]?L:cols[v], o=p*4; d[o]=c[0];d[o+1]=c[1];d[o+2]=c[2];d[o+3]=255;
+  }
+  octx.putImageData(img,0,0);
+  const W=cv.width; ctx.clearRect(0,0,W,W); ctx.imageSmoothingQuality='high'; ctx.drawImage(off,0,0,W,W);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  const fs=W*.052; ctx.font=`900 ${fs}px "Trebuchet MS",system-ui,sans-serif`;
+  for(let i=0;i<COUNT;i++){
+    ctx.fillStyle=found[i]?'#1d2a6b99':'#1d2a6b';
+    ctx.fillText(label[i],cx[i]/N*W,cy[i]/N*W);
+  }
+  ctx.beginPath(); ctx.arc(W/2,W/2,W/2-1.5,0,6.2832); ctx.lineWidth=3; ctx.strokeStyle=line; ctx.stroke();
+}
+function fit(){
+  const w=Math.round(cv.getBoundingClientRect().width*(window.devicePixelRatio||1));
+  if(w>0&&cv.width!==w){cv.width=cv.height=w; if(ids)draw()}
+}
+addEventListener('resize',fit);
+
+/* ---------- játékmenet ---------- */
+const $=id=>document.getElementById(id);
+function hud(){
+  $('time').textContent=Math.max(0,time).toFixed(1)+' mp';
+  $('tbar').firstElementChild.style.width=Math.min(100,time/START*100)+'%';
+  $('tbar').classList.toggle('low',time<10);
+  $('nx').textContent=next<=COUNT?next:'–';
+  const n=next-1;
+  $('ibar').firstElementChild.style.width=(n/COUNT*100)+'%';
+  $('iq').textContent=Math.round(n/COUNT*200);
+}
+let lastTick=-1;
+function loop(t){
+  if(!running)return;
+  const dt=Math.min(.1,(t-last)/1000); last=t; time-=dt;
+  const s=Math.ceil(time);
+  if(time<10&&s!==lastTick&&s>0){lastTick=s;sfx.tick()}
+  if(flash&&t>flash.until){flash=null;draw()}
+  hud();
+  if(time<=0){time=0;hud();end(false);return}
+  requestAnimationFrame(loop);
+}
+function startGame(){
+  audio(); build(); found=new Array(COUNT).fill(false); next=1; time=START; lastTick=-1; flash=null;
+  fit(); draw(); hud(); $('ov').classList.add('hide'); sfx.start();
+  running=true; last=performance.now(); requestAnimationFrame(loop);
+}
+function end(win){
+  running=false; draw();
+  const score=next-1; let extra='';
+  if(win){sfx.win();extra=`Maradt ${time.toFixed(1)} mp. `}else sfx.lose();
+  if(score>best){best=score;extra+='Új rekord! ';try{localStorage.setItem('szv-best',best)}catch(e){}}
+  $('ot').textContent=win?'Kész, IQ 200!':'Lejárt az idő';
+  $('om').textContent=`${extra}Találatok: ${score}/${COUNT}. Eddigi legjobb: ${best}.`;
+  $('go').textContent='Új játék';
+  setTimeout(()=>$('ov').classList.remove('hide'),600);
+}
+function pick(e){
+  if(!running)return;
+  e.preventDefault();
+  const r=cv.getBoundingClientRect(), x=Math.floor((e.clientX-r.left)/r.width*N), y=Math.floor((e.clientY-r.top)/r.height*N);
+  if(x<0||y<0||x>=N||y>=N)return;
+  const cell=ids[y*N+x]; if(cell<0||found[cell])return;
+  if(label[cell]===next){
+    found[cell]=true; sfx.ok(next); next++; time+=BONUS; hud(); draw();
+    if(next>COUNT)end(true);
+  }else{
+    sfx.bad(); time-=PENALTY; flash={cell,until:performance.now()+220}; draw(); hud();
+  }
+}
+cv.addEventListener('pointerdown',pick);
+$('go').onclick=startGame;
+$('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'🔇':'🔊'};
+
+build(); found=new Array(COUNT).fill(false); next=1; time=START; fit(); draw(); hud();
+</script>
+</body>
+</html>
